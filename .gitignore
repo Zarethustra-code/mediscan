@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Gradio runtime
+.gradio/
+flagged/
+
+# Local model weights / caches (models live in the HF cache or Ollama, not the repo)
+*.gguf
+*.safetensors
+*.bin
+models/
+
+# Secrets / local config
+.env
+*.key
+
+# OS / logs
+.DS_Store
+*.log

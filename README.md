@@ -1,0 +1,112 @@
+# 🩺 MediScan
+
+Upload a photo of a **prescription or lab report** and get a plain-language explanation,
+powered by **Gemma 4**'s native multimodal (vision) understanding — running **locally**.
+Built for the *Build With Gemma* hackathon.
+
+> ⚠️ **MediScan helps you _understand_ a prescription or lab result. It is NOT a substitute
+> for a licensed doctor or pharmacist.** Always confirm medications, doses, and interactions
+> with a qualified professional. Never treat its output as a diagnosis. Not for emergencies.
+
+---
+
+## What it does
+
+1. Reads the image with Gemma 4 (medications + dosage + frequency, or lab values).
+2. Explains it in plain language — **English or Yoruba**.
+3. Flags **warnings** (abnormal values, dosage cautions, "see a doctor").
+4. Produces **reminders** (a simple intake list).
+
+The model returns strict JSON that the UI renders in sections:
+
+```json
+{
+  "items":         [{ "name": "...", "dosage": "...", "instructions": "...", "purpose": "..." }],
+  "warnings":      ["..."],
+  "plain_summary": "...",
+  "reminders":     ["..."]
+}
+```
+
+## Swappable model backend
+
+The app talks to one interface (`model_backend.ModelBackend.generate`). Pick the backend
+with the `MEDISCAN_BACKEND` env var:
+
+| `MEDISCAN_BACKEND` | Adapter | Status | Notes |
+|---|---|---|---|
+| `hf` (default) | HuggingFace Transformers, local GPU | **implemented** | Gemma 4 loaded 4-bit NF4 to fit a 12 GB card |
+| `ollama` | Local Ollama `/v1` | **implemented** ✅ verified | Offline; `gemma4:12b` (`vision` capable) |
+| `google` | Google AI Studio / Gemini API | **stub** | Correct request shapes + TODOs in the code |
+
+Per-backend env config:
+
+```
+MEDISCAN_HF_MODEL_ID    google/gemma-4-E4B-it     MEDISCAN_HF_LOAD_4BIT   1
+MEDISCAN_OLLAMA_MODEL   gemma4:12b                MEDISCAN_OLLAMA_URL     http://localhost:11434
+MEDISCAN_GOOGLE_MODEL   gemini-2.5-flash          GOOGLE_API_KEY          <your key>
+```
+
+---
+
+## Setup (Linux, NVIDIA GPU)
+
+**PyTorch first, separately** — install the CUDA build from <https://pytorch.org> so you get
+a GPU wheel (this box already has `torch 2.12.1+cu130`). Then the rest, with torch pinned so
+pip can't swap your CUDA build:
+
+```bash
+python -m venv .venv && source .venv/bin/activate     # or reuse an env that has torch
+printf 'torch==2.12.1\n' > /tmp/c.txt                 # pin your installed torch version
+pip install -c /tmp/c.txt -r requirements.txt
+```
+
+### Get a model
+
+- **Ollama path (fastest, offline):** `ollama pull gemma4:12b` (~7.6 GB; needs Ollama ≥ 0.30.5).
+- **HuggingFace path (primary):** the model auto-downloads on first run from
+  `google/gemma-4-E4B-it` (~16 GB fp16; the repo is **open**, no token needed as of 2026-07-15).
+  E4B loads at ~7–9 GB in 4-bit and fits a 12 GB card. `gemma-4-12B-it` (~24 GB) is tighter —
+  set `MEDISCAN_HF_MODEL_ID=google/gemma-4-12B-it` only if you have headroom.
+
+## 1. Confirm vision works (Ollama path — no HF download needed)
+
+```bash
+python test_vision.py                    # uses samples/sample_prescription.png
+```
+Expect the model to read back the medication names. (Verified: 4/4 on the sample.)
+
+## 2. Run the app
+
+```bash
+python app.py                            # UI defaults to the Ollama backend
+MEDISCAN_BACKEND=hf python app.py        # local HF Transformers Gemma 4 instead
+```
+Open the printed URL, upload an image, pick a language + backend, click **Explain this**.
+
+---
+
+## Project structure
+
+```
+mediscan/
+├── app.py             # Gradio UI: upload -> sections (Summary / Items / Warnings / Reminders)
+├── model_backend.py   # swappable backends (HF / Ollama / Google) + safe JSON parsing
+├── prompts.py         # medical system prompt + strict-JSON shape + EN/Yoruba
+├── test_vision.py     # quick vision smoke-test against Ollama
+├── requirements.txt
+├── README.md
+└── samples/           # prescription/lab images (+ a synthetic sample for testing)
+```
+
+## Design notes
+
+- **Image goes _before_ the text instruction** in every backend — Gemma 4 works best that way.
+- **No native tool/function-calling** — `reminders` come back inside the JSON (Ollama's tool
+  API is buggy with Gemma 4).
+- **VRAM:** bitsandbytes leaves Gemma 4's large embedding tables in bf16, so E4B is ~7–9 GB
+  4-bit (not the ~5 GB a GGUF suggests) — it fits 12 GB, but validate before relying on 12B.
+- `parse_json_safely()` handles fenced/partial/non-JSON output so the UI never crashes.
+- The medical prompt in `prompts.py` is a **v0 placeholder** — intended to be tuned.
+
+_Screenshots: TODO (add demo GIF/PNG here)._

@@ -1,0 +1,21 @@
+# --- UI + shared ---
+gradio>=4.0
+requests>=2.31
+pillow>=10.0
+
+# --- HuggingFace local backend (primary) ---
+# torch is NOT listed on purpose: install the CUDA build yourself from
+# https://pytorch.org (this box already has torch 2.12.1+cu130). Installing torch
+# from PyPI here could pull a CPU-only or mismatched-CUDA wheel.
+transformers>=5.13,<6
+accelerate>=1.0
+bitsandbytes>=0.49.2      # 4-bit NF4 quant so Gemma 4 fits a 12GB card
+huggingface_hub>=1.0
+safetensors
+
+# --- optional: Google Gemini backend (stub) ---
+# google-genai>=1.0
+
+# Install everything except torch with torch pinned so pip won't swap your CUDA build:
+#   printf 'torch==2.12.1\n' > /tmp/c.txt
+#   pip install -c /tmp/c.txt -r requirements.txt
