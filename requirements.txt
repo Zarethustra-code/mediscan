@@ -16,6 +16,13 @@ safetensors
 # --- optional: Google Gemini backend (stub) ---
 # google-genai>=1.0
 
+# --- offline Text-to-Speech (read the summary aloud) ---
+# No PyPI package: MediScan shells out to the espeak-ng SYSTEM binary (pure offline,
+# env-independent). Install it once with your package manager, e.g.:
+#     sudo apt install espeak-ng
+# English works out of the box; Yoruba has no offline voice on this engine and the
+# UI falls back gracefully (no audio + a short note). See tts.py / README.
+
 # Install everything except torch with torch pinned so pip won't swap your CUDA build:
 #   printf 'torch==2.12.1\n' > /tmp/c.txt
 #   pip install -c /tmp/c.txt -r requirements.txt

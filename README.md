@@ -16,6 +16,8 @@ Built for the *Build With Gemma* hackathon.
 2. Explains it in plain language — **English or Yoruba**.
 3. Flags **warnings** (abnormal values, dosage cautions, "see a doctor").
 4. Produces **reminders** (a simple intake list).
+5. **Reads the plain-language summary aloud** — offline text-to-speech, so users with
+   low literacy or poor eyesight can *listen* instead of read (see below).
 
 The model returns strict JSON that the UI renders in sections:
 
@@ -83,6 +85,31 @@ python app.py                            # UI defaults to the Ollama backend
 MEDISCAN_BACKEND=hf python app.py        # local HF Transformers Gemma 4 instead
 ```
 Open the printed URL, upload an image, pick a language + backend, click **Explain this**.
+Press ▶ on **🔊 Listen to the summary** to hear the plain-language summary read aloud.
+
+## 3. Listen to the summary (offline audio)
+
+MediScan can read the plain-language summary aloud, **fully offline**, in the language
+you selected — via the `espeak-ng` system voice (robotic but clear, no internet, no
+cloud TTS). Install the system package once (**this is the only manual step — not
+auto-run**):
+
+```bash
+sudo apt install espeak-ng        # Debian/Ubuntu; or your distro's equivalent
+```
+
+- **English** — works out of the box once `espeak-ng` is installed. ✅ verified.
+- **Yoruba** — **no offline voice is available** for it on this engine (`espeak-ng`
+  1.52 has no Yoruba, and Piper has no Yoruba voice either). MediScan **falls back
+  gracefully**: the audio player is hidden and a short note appears — the text
+  results are never affected. If an offline Yoruba `espeak-ng` voice becomes
+  available, set `MEDISCAN_TTS_YO_VOICE=yo` and it lights up automatically.
+- If `espeak-ng` isn't installed, audio is simply disabled with a one-line hint; the
+  rest of the app works normally.
+
+TTS is a **system binary** (no PyPI package), invoked via subprocess — so it works
+regardless of which virtualenv runs the app. Speed/voice are tunable via
+`MEDISCAN_TTS_WPM`, `MEDISCAN_TTS_EN_VOICE`, `MEDISCAN_TTS_YO_VOICE`.
 
 ---
 
@@ -92,6 +119,7 @@ Open the printed URL, upload an image, pick a language + backend, click **Explai
 mediscan/
 ├── app.py             # Gradio UI: upload -> sections (Summary / Items / Warnings / Reminders)
 ├── model_backend.py   # swappable backends (HF / Ollama / Google) + safe JSON parsing
+├── tts.py             # offline text-to-speech (espeak-ng) for the summary + fallback
 ├── prompts.py         # medical system prompt + strict-JSON shape + EN/Yoruba
 ├── test_vision.py     # quick vision smoke-test against Ollama
 ├── requirements.txt

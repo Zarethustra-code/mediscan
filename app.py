@@ -13,6 +13,7 @@ import os
 
 import gradio as gr
 
+import tts
 from model_backend import BackendError, get_backend, parse_json_safely
 from prompts import DISCLAIMER, LANGUAGES, system_prompt, user_instruction
 
@@ -64,29 +65,56 @@ def _format_summary(result: dict) -> str:
     return f"### 📝 Plain-language summary\n{banner}{summary}"
 
 
+# Hide the audio player when there's nothing to play. Reused across return paths.
+_AUDIO_HIDDEN = gr.update(value=None, visible=False)
+
+
+def _build_audio(summary_text: str, language: str):
+    """
+    Turn the plain-language summary into offline speech. Returns
+    (audio_component_update, caption_markdown). TTS is fully decoupled: any failure
+    just hides the player and shows a short note — it never blocks the text results.
+    """
+    if not summary_text:
+        return _AUDIO_HIDDEN, ""
+    try:
+        path = tts.synthesize(summary_text, language)  # None if unavailable; never raises
+    except Exception:  # defense-in-depth — tts already swallows its own errors
+        path = None
+    if path:
+        return gr.update(value=path, visible=True), ""
+    reason = tts.unavailable_reason(language)
+    return _AUDIO_HIDDEN, (f"🔇 _{reason}_" if reason else "")
+
+
 # ---------- main callback ----------
 
 def analyze(image, language, backend_name):
     if image is None:
         return ("### 📝 Plain-language summary\n_Please upload an image first._",
-                "", "", "", "")
+                "", "", "", "", _AUDIO_HIDDEN, "")
 
     try:
         backend = _cached_backend(backend_name)
         raw = backend.generate(image, system_prompt(language), user_instruction(language))
     except BackendError as e:
-        return (f"### ❌ Backend error\n{e}", "", "", "", "")
+        return (f"### ❌ Backend error\n{e}", "", "", "", "", _AUDIO_HIDDEN, "")
     except Exception as e:  # never let the UI crash
-        return (f"### ❌ Unexpected error\n`{type(e).__name__}: {e}`", "", "", "", "")
+        return (f"### ❌ Unexpected error\n`{type(e).__name__}: {e}`", "", "", "", "",
+                _AUDIO_HIDDEN, "")
 
     result = parse_json_safely(raw)
     debug = result.get("_raw") or json.dumps(result, indent=2, ensure_ascii=False)
+    audio_update, audio_caption = _build_audio(
+        (result.get("plain_summary") or "").strip(), language)
     return (
         _format_summary(result),
         _format_items(result.get("items")),
         _format_list("Warnings", "⚠️", result.get("warnings")),
         _format_list("Reminders", "⏰", result.get("reminders")),
         debug,
+        audio_update,
+        audio_caption,
     )
 
 
@@ -101,7 +129,10 @@ with gr.Blocks(title="MediScan") as demo:
         with gr.Column(scale=1):
             image_in = gr.Image(type="pil", label="Upload prescription / lab image")
             with gr.Row():
-                language_in = gr.Radio(LANGUAGES, value="English", label="Output language")
+                language_in = gr.Radio(
+                    LANGUAGES, value="English", label="Output language",
+                    info="Explanations are written in this language; drug/test names stay original.",
+                )
                 backend_in = gr.Dropdown(BACKENDS, value=DEFAULT_BACKEND, label="Model backend")
             go = gr.Button("Explain this", variant="primary")
             gr.Markdown("_hf = local Transformers Gemma 4 · ollama = local Ollama · "
@@ -109,6 +140,9 @@ with gr.Blocks(title="MediScan") as demo:
 
         with gr.Column(scale=2):
             summary_out = gr.Markdown()
+            audio_out = gr.Audio(label="🔊 Listen to the summary", type="filepath",
+                                 interactive=False, visible=False)
+            audio_note = gr.Markdown()  # shown only when audio isn't available
             items_out = gr.Markdown()
             warnings_out = gr.Markdown()
             reminders_out = gr.Markdown()
@@ -121,7 +155,8 @@ with gr.Blocks(title="MediScan") as demo:
     go.click(
         fn=analyze,
         inputs=[image_in, language_in, backend_in],
-        outputs=[summary_out, items_out, warnings_out, reminders_out, raw_out],
+        outputs=[summary_out, items_out, warnings_out, reminders_out, raw_out,
+                 audio_out, audio_note],
         api_name="analyze",
     )
 
