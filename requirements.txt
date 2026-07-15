@@ -16,6 +16,9 @@ safetensors
 # --- optional: Google Gemini backend (stub) ---
 # google-genai>=1.0
 
+# --- Save as PDF (offline, pure-python) ---
+fpdf2>=2.8               # one-page result PDF; renders the bundled Inter TTF (Unicode/Yoruba)
+
 # --- offline Text-to-Speech (read the summary aloud) ---
 # No PyPI package: MediScan shells out to the espeak-ng SYSTEM binary (pure offline,
 # env-independent). Install it once with your package manager, e.g.:

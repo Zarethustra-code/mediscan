@@ -18,6 +18,12 @@ Built for the *Build With Gemma* hackathon.
 4. Produces **reminders** (a simple intake list).
 5. **Reads the plain-language summary aloud** — offline text-to-speech, so users with
    low literacy or poor eyesight can *listen* instead of read (see below).
+6. **💬 Ask** follow-up questions about the prescription in plain language (English/Yorùbá).
+7. **📅 Daily plan** — a Morning / Afternoon / Night schedule derived from the medicines.
+8. **📄 Save as PDF / Share** — a clean one-page offline PDF (or plain-text) of the result.
+
+The UI is a calm **light** single-column layout (mobile-friendly) using the **Inter** font,
+which is **bundled locally** (no Google Fonts / CDN — fully offline).
 
 The model returns strict JSON that the UI renders in sections:
 
@@ -117,15 +123,30 @@ regardless of which virtualenv runs the app. Speed/voice are tunable via
 
 ```
 mediscan/
-├── app.py             # Gradio UI: upload -> sections (Summary / Items / Warnings / Reminders)
+├── app.py             # Light Gradio UI + Ask (Q&A) / Daily plan / Save-as-PDF features
 ├── model_backend.py   # swappable backends (HF / Ollama / Google) + safe JSON parsing
 ├── tts.py             # offline text-to-speech (espeak-ng) for the summary + fallback
 ├── prompts.py         # medical system prompt + strict-JSON shape + EN/Yoruba
+├── fonts/             # bundled Inter TTFs (Regular/SemiBold/Bold) — served offline, no CDN
 ├── test_vision.py     # quick vision smoke-test against Ollama
 ├── requirements.txt
 ├── README.md
 └── samples/           # prescription/lab images (+ a synthetic sample for testing)
 ```
+
+## Fonts (offline, bundled)
+
+The UI font is **Inter**, bundled in **`fonts/`** as three static TrueType files:
+`Inter-Regular.ttf` (400), `Inter-SemiBold.ttf` (600), `Inter-Bold.ttf` (700).
+They are served by Gradio via `allowed_paths=[fonts_dir]` and referenced from a local
+`@font-face` (`/gradio_api/file=…`) — **no Google Fonts / CDN**, so it works fully offline.
+Inter renders Yorùbá diacritics (ọ ẹ ṣ, combining tone marks) in both the UI and the PDF.
+
+If you clone the repo and the fonts are missing, drop the three `Inter-*.ttf` files into
+`fonts/`. (They were generated once from the official Inter variable font.)
+
+`Save as PDF` uses **fpdf2** (added to `requirements.txt`) and embeds `Inter-Regular.ttf` /
+`Inter-Bold.ttf` so the PDF is Unicode-safe (Yorùbá included). No online service is used.
 
 ## Design notes
 
