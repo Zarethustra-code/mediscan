@@ -3,21 +3,20 @@ model_backend.py — swappable model-backend abstraction for MediScan.
 
 The Gradio app talks to exactly ONE interface:
     ModelBackend.generate(image, system_prompt, user_instruction) -> str   (raw text)
-and parses that text with parse_json_safely().
+and parses that text with parse_json_safely(), which validates it (schema.py) before
+the UI ever sees it.
 
-Pick the backend at runtime:   MEDISCAN_BACKEND = hf | ollama | google   (default: hf)
+Pick the backend at runtime:   MEDISCAN_BACKEND = ollama | hf   (default: ollama)
 Per-backend config (env):
-    MEDISCAN_HF_MODEL_ID    (default google/gemma-4-E4B-it)   MEDISCAN_HF_LOAD_4BIT ("1"/"0")
     MEDISCAN_OLLAMA_MODEL   (default gemma4:12b)              MEDISCAN_OLLAMA_URL
-    MEDISCAN_GOOGLE_MODEL   (default gemini-2.5-flash)        GOOGLE_API_KEY
+    MEDISCAN_HF_MODEL_ID    (default google/gemma-4-E4B-it)   MEDISCAN_HF_LOAD_4BIT ("1"/"0")
 
-Adapters:
-  (a) HuggingFaceBackend  — REAL local 4-bit Gemma 4 (transformers). Primary per spec.
-  (b) OllamaBackend       — REAL local Ollama /v1 (offline). Verified working with gemma4:12b.
-  (c) GoogleGeminiBackend — STUB with the correct request shapes + TODOs.
+Both adapters run Gemma 4 fully offline / locally:
+  (a) OllamaBackend       — local Ollama /v1 (OpenAI-compatible). Verified with gemma4:12b.
+  (b) HuggingFaceBackend  — local 4-bit Gemma 4 via transformers (needs a CUDA GPU).
 
-Design decisions verified against the transformers `gemma4` docs + live config.json
-(via an adversarial research pass). See inline notes marked VERIFY / NOTE.
+Design decisions verified against the transformers `gemma4` docs + live config.json.
+See inline notes marked VERIFY / NOTE.
 """
 from __future__ import annotations
 
@@ -31,6 +30,8 @@ from abc import ABC, abstractmethod
 from typing import Any, Optional, Tuple
 
 import requests
+
+from schema import validate_result
 
 
 class BackendError(RuntimeError):
@@ -108,47 +109,61 @@ def _image_to_data_uri(image: Any) -> str:
 # --------------------------------------------------------------------------- #
 # Safe JSON parsing of model output (models sometimes wrap JSON in fences)     #
 # --------------------------------------------------------------------------- #
-def parse_json_safely(text: str) -> dict:
+def _strip_trailing_commas(text: str) -> str:
+    """Remove trailing commas before } or ] — a very common small-model JSON slip."""
+    return re.sub(r",\s*([}\]])", r"\1", text)
+
+
+def _extract_json_object(text: str) -> Optional[dict]:
+    """Try increasingly forgiving strategies to pull a JSON object out of `text`.
+
+    Returns the parsed dict, or None if nothing usable is found.
     """
-    Best-effort extraction of the {items,warnings,plain_summary,reminders} object.
-    Always returns a dict with those keys plus _ok (bool) and _raw (original text).
-    On failure, the raw text is surfaced in plain_summary and _ok is False.
-    """
-    def _normalise(obj: dict) -> dict:
-        return {
-            "items": obj.get("items") or [],
-            "warnings": obj.get("warnings") or [],
-            "plain_summary": obj.get("plain_summary") or "",
-            "reminders": obj.get("reminders") or [],
-            "_ok": True,
-            "_raw": text,
-        }
-
-    if not text or not text.strip():
-        return {"items": [], "warnings": [], "plain_summary": "",
-                "reminders": [], "_ok": False, "_raw": text or ""}
-
-    try:
-        return _normalise(json.loads(text))
-    except Exception:
-        pass
-
+    candidates = []
+    # 1. the whole thing
+    candidates.append(text)
+    # 2. a ```json … ``` fenced block
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
     if fenced:
-        try:
-            return _normalise(json.loads(fenced.group(1)))
-        except Exception:
-            pass
-
+        candidates.append(fenced.group(1))
+    # 3. the widest {...} span
     start, end = text.find("{"), text.rfind("}")
     if start != -1 and end != -1 and end > start:
-        try:
-            return _normalise(json.loads(text[start:end + 1]))
-        except Exception:
-            pass
+        candidates.append(text[start:end + 1])
 
-    return {"items": [], "warnings": [], "plain_summary": text.strip(),
-            "reminders": [], "_ok": False, "_raw": text}
+    for cand in candidates:
+        cand = cand.strip()
+        if not cand:
+            continue
+        for attempt in (cand, _strip_trailing_commas(cand)):
+            try:
+                obj = json.loads(attempt)
+            except Exception:
+                continue
+            if isinstance(obj, dict):
+                return obj
+    return None
+
+
+def parse_json_safely(text: str) -> dict:
+    """
+    Best-effort extraction + validation of the model's JSON object.
+
+    Always returns a validated dict with keys {items, warnings, plain_summary,
+    reminders} plus _ok (bool) and _raw (original text). Malformed output degrades
+    gracefully: the raw text is surfaced in plain_summary and _ok is False, so the
+    UI can show *something* and flag that it wasn't clean JSON. Never raises.
+    """
+    text = text or ""
+    if not text.strip():
+        return validate_result({}, raw=text, ok=False)
+
+    obj = _extract_json_object(text)
+    if obj is not None:
+        return validate_result(obj, raw=text, ok=True)
+
+    # No JSON found — surface the raw text as the summary so the user still sees it.
+    return validate_result({"plain_summary": text.strip()}, raw=text, ok=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -329,103 +344,31 @@ class OllamaBackend(ModelBackend):
         except ValueError as exc:
             raise BackendError(f"Ollama returned non-JSON body: {(resp.text or '')[:400]}") from exc
         try:
-            return data["choices"][0]["message"]["content"]
+            message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise BackendError(f"Unexpected Ollama response schema: {str(data)[:400]}") from exc
-
-
-# --------------------------------------------------------------------------- #
-# (c) Google AI Studio / Gemini — STUB (correct request shapes + TODOs)       #
-# --------------------------------------------------------------------------- #
-class GoogleGeminiBackend(ModelBackend):
-    """
-    Google AI Studio / Gemini backend — NOT YET IMPLEMENTED (stub).
-
-    generate() raises NotImplementedError. The two request shapes below are the
-    correct ones for sending an image + text with a GOOGLE_API_KEY; pick one,
-    fill the TODOs, and delete the raise.
-
-    Docs (as of 2026-07-15):
-      Image understanding: https://ai.google.dev/gemini-api/docs/generate-content/image-understanding
-      API reference:       https://ai.google.dev/api/generate-content
-
-    ----------------------------------------------------------------------- #
-    OPTION 1 — google-genai SDK  (pip install google-genai)
-    ----------------------------------------------------------------------- #
-        from google import genai
-        from google.genai import types
-        if self._client is None:
-            self._client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
-        raw, mime = _image_to_bytes(image)
-        response = self._client.models.generate_content(
-            model=self.model_id,                                   # e.g. "gemini-2.5-flash"
-            contents=[
-                types.Part.from_bytes(data=raw, mime_type=mime),   # image FIRST
-                user_instruction,                                  # then text
-            ],
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                temperature=0,
-                # response_mime_type="application/json",
-            ),
-        )
-        return response.text
-
-    ----------------------------------------------------------------------- #
-    OPTION 2 — REST generateContent  (requests, already imported)
-    ----------------------------------------------------------------------- #
-        raw, mime = _image_to_bytes(image)
-        b64 = base64.b64encode(raw).decode("ascii")
-        url = ("https://generativelanguage.googleapis.com/v1beta/models/"
-               f"{self.model_id}:generateContent")
-        body = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [
-                {"inline_data": {"mime_type": mime, "data": b64}},  # image FIRST
-                {"text": user_instruction},                        # then text
-            ]}],
-            "generationConfig": {"temperature": 0},                # + "responseMimeType"
-        }
-        resp = requests.post(url, headers={"x-goog-api-key": os.environ["GOOGLE_API_KEY"],
-                             "Content-Type": "application/json"}, json=body, timeout=self.timeout)
-        resp.raise_for_status()
-        return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-    ----------------------------------------------------------------------- #
-    """
-
-    def __init__(self, model: Optional[str] = None, timeout: float = 120.0):
-        self.model_id = model or os.getenv("MEDISCAN_GOOGLE_MODEL", "gemini-2.5-flash")
-        self.timeout = timeout
-        self._api_key = os.getenv("GOOGLE_API_KEY")
-        self._client: Any = None  # lazily-built google-genai client (OPTION 1)
-
-    def generate(self, image: Any, system_prompt: str, user_instruction: str) -> str:
-        # TODO(google): implement via OPTION 1 or OPTION 2 in the class docstring.
-        # TODO(google): require self._api_key (GOOGLE_API_KEY); raise BackendError if missing.
-        # TODO(google): map connection / HTTP / parse failures to BackendError.
-        raise NotImplementedError(
-            "GoogleGeminiBackend is a stub. See the class docstring for the exact "
-            "google-genai SDK and REST generateContent request shapes, then implement generate()."
-        )
+        # A "thinking" model can return null content with the answer stranded in a
+        # reasoning channel; fall back to it so the pipeline still has something to parse.
+        content = message.get("content") or message.get("reasoning") or ""
+        return content
 
 
 # --------------------------------------------------------------------------- #
 # Factory                                                                     #
 # --------------------------------------------------------------------------- #
 _BACKENDS = {
-    "hf": HuggingFaceBackend,
     "ollama": OllamaBackend,
-    "google": GoogleGeminiBackend,
+    "hf": HuggingFaceBackend,
 }
 
 
 def get_backend(name: Optional[str] = None, **kwargs: Any) -> ModelBackend:
     """
-    Return a ModelBackend selected by `name` or env MEDISCAN_BACKEND (default hf).
+    Return a ModelBackend selected by `name` or env MEDISCAN_BACKEND (default ollama).
     Extra kwargs are forwarded to the adapter, e.g.
         get_backend("ollama", model="gemma4:12b")
     """
-    key = (name or os.getenv("MEDISCAN_BACKEND", "hf")).strip().lower()
+    key = (name or os.getenv("MEDISCAN_BACKEND", "ollama")).strip().lower()
     try:
         cls = _BACKENDS[key]
     except KeyError:
@@ -433,7 +376,7 @@ def get_backend(name: Optional[str] = None, **kwargs: Any) -> ModelBackend:
     return cls(**kwargs)
 
 
-__all__ = ["ModelBackend", "HuggingFaceBackend", "OllamaBackend", "GoogleGeminiBackend",
+__all__ = ["ModelBackend", "HuggingFaceBackend", "OllamaBackend",
            "BackendError", "get_backend", "parse_json_safely"]
 
 

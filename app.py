@@ -1,8 +1,9 @@
 """
 MediScan — Gradio UI (clean light theme, Inter font, single column).
 
-Upload a prescription/lab photo -> Gemma 4 (Ollama/HF/Google backend) returns STRICT
-JSON -> parse safely -> render as calm light cards. Plus three features layered on top
+Upload a prescription/lab photo -> Gemma 4 (Ollama/HF backend) returns STRICT
+JSON -> parse safely -> validate (schema.py) -> render as calm light cards. Plus three
+features layered on top
 of the SAME model call path (nothing in the JSON contract, backends, tts.py or
 prompts.py changes):
   1. 💬 Ask about this prescription — free-text follow-up Q&A in the chosen language.
@@ -24,12 +25,13 @@ from datetime import date
 
 import gradio as gr
 
+import safety
 import tts
 from model_backend import BackendError, get_backend, parse_json_safely
 from prompts import DISCLAIMER, LANGUAGES, system_prompt, user_instruction
 
 DEFAULT_BACKEND = os.getenv("MEDISCAN_BACKEND", "ollama")
-BACKENDS = ["ollama", "hf", "google"]
+BACKENDS = ["ollama", "hf"]
 
 _BACKEND_CACHE: dict = {}
 
@@ -46,10 +48,38 @@ def _cached_backend(name: str):
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 FONTS_DIR = os.path.join(APP_DIR, "fonts")
 _INTER_REGULAR = os.path.join(FONTS_DIR, "Inter-Regular.ttf")
-_INTER_SEMIBOLD = os.path.join(FONTS_DIR, "Inter-SemiBold.ttf")
 _INTER_BOLD = os.path.join(FONTS_DIR, "Inter-Bold.ttf")
 _OUT_DIR = os.path.join(tempfile.gettempdir(), "mediscan_out")
 os.makedirs(_OUT_DIR, exist_ok=True)
+
+# Privacy: generated PDFs/TXTs contain the patient's document, so they get UNIQUE
+# filenames (no overwrite races, no guessable URLs) and old ones are pruned on each
+# save so nothing lingers on disk longer than necessary.
+_MAX_FILE_AGE_S = int(os.getenv("MEDISCAN_FILE_TTL", "3600"))  # 1 hour
+
+
+def _prune_old(directory: str, max_age_s: int = _MAX_FILE_AGE_S) -> None:
+    """Delete files in `directory` older than max_age_s. Best-effort, never raises."""
+    import time
+    try:
+        now = time.time()
+        for name in os.listdir(directory):
+            path = os.path.join(directory, name)
+            try:
+                if os.path.isfile(path) and now - os.path.getmtime(path) > max_age_s:
+                    os.unlink(path)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _new_out_path(suffix: str) -> str:
+    """A fresh, unique path under _OUT_DIR (also prunes stale files first)."""
+    _prune_old(_OUT_DIR)
+    fd, path = tempfile.mkstemp(prefix="mediscan-", suffix=suffix, dir=_OUT_DIR)
+    os.close(fd)
+    return path
 
 
 # --------------------------------------------------------------------------- #
@@ -220,6 +250,16 @@ footer{ display:none !important; }
   font-size:13.5px; color:#0c6a4d; } .ms-plan-note b{ color:#0b5c43; }
 .ms-plan-rem{ margin-top:12px; } .ms-plan-rem b{ font-size:13.5px; color:var(--ink2); }
 .ms-plan-rem ul{ margin:6px 0 0; padding-left:20px; } .ms-plan-rem li{ font-size:14px; margin:4px 0; }
+/* "Time not specified" — the safe default when no time of day is written */
+.ms-plan-unspec{ margin-top:12px; background:var(--panel); border:1px solid var(--border);
+  border-radius:12px; padding:11px 13px; }
+.ms-plan-h{ font-weight:700; font-size:13.5px; color:var(--ink2); }
+.ms-plan-sub{ color:var(--ink3); font-size:12.5px; margin:2px 0 6px; }
+.ms-plan-unspec ul{ margin:0; padding-left:20px; } .ms-plan-unspec li{ font-size:14px; margin:4px 0; }
+.ms-freq{ background:var(--accent-soft); color:#0c7a58; font-size:12px; font-weight:600;
+  padding:1px 8px; border-radius:999px; }
+.ms-plan-disc{ margin-top:12px; padding-top:10px; border-top:1px solid var(--border);
+  color:var(--ink3); font-size:12px; font-style:italic; }
 @media (max-width:520px){ .ms-plan-grid{ grid-template-columns:1fr; } }
 
 /* warnings (Please check) — warm amber */
@@ -371,9 +411,11 @@ _TIME_WORDS = {
 }
 _AS_NEEDED = ("as needed", "as required", "when needed", "if needed", "p.r.n", "prn",
               "as directed", "bi o ba nilo", "nigbati o nilo")   # + Yorùbá "if needed"
-_THREE = ("three times", "3 times", "thrice", "tid", "t.i.d", "four times", "4 times",
-          "qid", "q.i.d", "every 8 hours", "every eight hours", "every 6 hours",
-          "every six hours", "eemeta", "leemeta", "meta", "eemerin", "merin")  # Yorùbá 3x/4x
+# Frequency (HOW OFTEN) — used only to LABEL a med, never to guess a time of day.
+_FOUR = ("four times", "4 times", "qid", "q.i.d", "every 6 hours", "every six hours",
+         "eemerin", "leemerin", "merin")                         # Yorùbá 4x
+_THREE = ("three times", "3 times", "thrice", "tid", "t.i.d", "every 8 hours",
+          "every eight hours", "eemeta", "leemeta", "meta")      # Yorùbá 3x
 _TWICE = ("twice", "two times", "2 times", "bid", "b.i.d", "every 12 hours",
           "every twelve hours", "eemeji", "leemeji", "meji")     # Yorùbá 2x
 _ONCE = ("once", "one time", "1 time", "once daily", "daily", "every day", "o.d", "q.d",
@@ -393,31 +435,59 @@ def _looks_like_lab(it: dict) -> bool:
     return bool(_LAB_RE.search(_fold(f"{it.get('dosage', '')} {it.get('instructions', '')}")))
 
 
-def _med_slots(text: str):
-    """Slots for a medication from its instruction/dosage text (NOT its name).
-    Returns a set of slots, set() for as-needed, or None if timing is unclear."""
+def _frequency_label(folded_text: str) -> str:
+    """Human 'how often' label from already-folded text, or '' if unknown.
+    Purely for display next to a medicine — it is NOT turned into a time of day."""
+    if _has(folded_text, _FOUR):
+        return "four times a day"
+    if _has(folded_text, _THREE):
+        return "three times a day"
+    if _has(folded_text, _TWICE):
+        return "twice a day"
+    if _has(folded_text, _ONCE):
+        return "once a day"
+    return ""
+
+
+def _med_timing(text: str):
+    """Classify a medication's timing from its instruction/dosage text (NOT its name).
+
+    SAFETY: a time of day is assigned ONLY when it is explicitly written (a time-of-day
+    word like 'morning'/'night' or a clock time like '8am'). Frequency alone
+    ('twice a day') is NEVER expanded into guessed slots — doing so could tell a patient
+    to take a dose at the wrong time. Returns one of:
+        ("as_needed",   None)          take only when needed
+        ("explicit",    {slots})       one or more written times of day
+        ("unscheduled", freq_label)    how-often known, but no time-of-day written
+        ("unspecified", "")            nothing about timing at all
+    """
     t = _fold(text)
     if _has(t, _AS_NEEDED):
-        return set()
+        return "as_needed", None
     slots = {slot for slot, words in _TIME_WORDS.items() if _has(t, words)}
     if re.search(r"\b\d{1,2}\s*a\.?m\b", t):   # clock times, digit-anchored so names never match
         slots.add("morning")
     if re.search(r"\b\d{1,2}\s*p\.?m\b", t):
         slots.add("night")
     if slots:
-        return slots
-    if _has(t, _THREE):
-        return {"morning", "afternoon", "night"}
-    if _has(t, _TWICE):
-        return {"morning", "night"}
-    if _has(t, _ONCE):
-        return {"morning"}
-    return None
+        return "explicit", slots
+    freq = _frequency_label(t)
+    if freq:
+        return "unscheduled", freq
+    return "unspecified", ""
 
 
 def _build_daily_plan(items):
+    """Return (plan, as_directed, unscheduled).
+
+    plan        — {morning/afternoon/night: [names]}, ONLY for explicitly-timed meds.
+    as_directed — meds to take "as needed".
+    unscheduled — [(name, frequency_label)] for meds with no written time of day; the UI
+                  shows these under "Time not specified — follow your doctor's time".
+    """
     plan = {"morning": [], "afternoon": [], "night": []}
     as_directed = []
+    unscheduled = []
     for it in _as_list(items):
         if isinstance(it, dict):
             if _looks_like_lab(it):
@@ -430,32 +500,61 @@ def _build_daily_plan(items):
             continue
         else:
             name, text = _clean(it), ""
-        slots = _med_slots(text)
-        if not slots:  # None (unclear) or set() (as needed)
+        kind, info = _med_timing(text)
+        if kind == "as_needed":
             as_directed.append(name)
-        else:
-            for s in slots:
+        elif kind == "explicit":
+            for s in info:
                 plan[s].append(name)
-    return plan, as_directed
+        else:  # "unscheduled" or "unspecified"
+            unscheduled.append((name, info))
+    return plan, as_directed, unscheduled
+
+
+_PLAN_DISCLAIMER = ("This schedule is for organization only and does not replace "
+                    "medical advice.")
 
 
 def _format_plan(items, reminders) -> str:
-    plan, as_directed = _build_daily_plan(items)
-    meta = [("morning", "🌅 Morning"), ("afternoon", "☀️ Afternoon"), ("night", "🌙 Night")]
-    cols = []
-    for key, label in meta:
-        names = plan[key]
-        inner = ("".join(f"<li>{_esc(n)}</li>" for n in names) if names
-                 else '<li class="ms-muted">—</li>')
-        cols.append(f'<div class="ms-slot"><div class="ms-slot-h">{label}</div><ul>{inner}</ul></div>')
-    body = f'<div class="ms-plan-grid">{"".join(cols)}</div>'
+    plan, as_directed, unscheduled = _build_daily_plan(items)
+    rem = [t for t in (_inline(v) for v in _as_list(reminders)) if t]
+    if not (any(plan.values()) or as_directed or unscheduled or rem):
+        return ""  # nothing schedule-related (e.g. a lab-only report) — collapse the card
+
+    body = ""
+    # Explicit times: only show the Morning/Afternoon/Night grid when at least one
+    # medicine actually names a time of day — we never fill it by guessing.
+    if any(plan.values()):
+        meta = [("morning", "🌅 Morning"), ("afternoon", "☀️ Afternoon"), ("night", "🌙 Night")]
+        cols = []
+        for key, label in meta:
+            names = plan[key]
+            inner = ("".join(f"<li>{_esc(n)}</li>" for n in names) if names
+                     else '<li class="ms-muted">—</li>')
+            cols.append(f'<div class="ms-slot"><div class="ms-slot-h">{label}</div>'
+                        f'<ul>{inner}</ul></div>')
+        body += f'<div class="ms-plan-grid">{"".join(cols)}</div>'
+
+    # No written time of day: list the medicine (with how-often, if known) and tell the
+    # user to follow the doctor's prescribed time instead of inventing one.
+    if unscheduled:
+        lis = []
+        for name, freq in unscheduled:
+            tag = f' <span class="ms-freq">{_esc(freq)}</span>' if freq else ""
+            lis.append(f"<li>{_esc(name)}{tag}</li>")
+        body += ('<div class="ms-plan-unspec"><div class="ms-plan-h">🕔 Time not specified</div>'
+                 '<p class="ms-plan-sub">Follow your doctor\'s prescribed time.</p>'
+                 f'<ul>{"".join(lis)}</ul></div>')
+
     if as_directed:
         body += ('<div class="ms-plan-note"><b>When needed / as directed:</b> '
                  f'{_esc(", ".join(as_directed))}</div>')
-    rem = [t for t in (_inline(v) for v in _as_list(reminders)) if t]
+
     if rem:
         body += ('<div class="ms-plan-rem"><b>Reminders</b><ul>'
                  + "".join(f"<li>{t}</li>" for t in rem) + "</ul></div>")
+
+    body += f'<div class="ms-plan-disc">{_esc(_PLAN_DISCLAIMER)}</div>'
     return _card("📅 Your daily plan", body, "ms-card--plan")
 
 
@@ -553,10 +652,15 @@ def _qa_system_prompt(language: str) -> str:
     return (
         "You are MediScan, a careful assistant helping an ordinary person understand a "
         f"prescription or lab report. Answer the question in plain, simple {lang}, in 2-4 short "
-        "sentences. You are NOT a doctor: do not diagnose or prescribe. Give general guidance and "
+        "sentences. You are NOT a doctor. NEVER do any of the following: diagnose a condition; "
+        "prescribe a medicine; tell the person to start, stop, skip, increase, or decrease any "
+        "dose; or state that a treatment will or won't work for them. Explain only what the "
+        "document already says and give general, factual information. For any decision about "
+        "changing treatment, tell them to ask their doctor or pharmacist — do not decide for them. "
         "ALWAYS remind the person to confirm with a licensed doctor or pharmacist. If it could be "
-        "an emergency or you are unsure, say so and advise seeing a professional. Base your answer "
-        "on the prescription context provided and the image. Write ONLY the answer text — no JSON."
+        "an emergency or you are unsure, say so and advise seeing a professional immediately. Base "
+        "your answer on the prescription context provided and the image. Write ONLY the answer "
+        "text — no JSON."
     )
 
 
@@ -597,6 +701,12 @@ def ask(question, result, image, language, backend_name, history):
     history = list(history or [])
     q = (question or "").strip()
     if not q or result is None:
+        return _render_qa(history), history, ""
+    # Safety gate: red-flag questions get a deterministic emergency answer and never
+    # reach the model (so the response can't be softened or hallucinated).
+    emergency = safety.emergency_response(q, language)
+    if emergency is not None:
+        history.append((q, emergency))
         return _render_qa(history), history, ""
     try:
         backend = _cached_backend(backend_name)
@@ -696,15 +806,20 @@ def _build_pdf(result: dict, language: str) -> str:
             elif it not in (None, ""):
                 doc.bullet(_clean(it))
 
-    plan, as_directed = _build_daily_plan(result.get("items"))
-    if any(plan.values()) or as_directed:
+    plan, as_directed, unscheduled = _build_daily_plan(result.get("items"))
+    if any(plan.values()) or as_directed or unscheduled:
         doc.heading("Daily plan")
         for key, label in (("morning", "Morning"), ("afternoon", "Afternoon"), ("night", "Night")):
             if plan[key]:
                 doc.para(f"{label}: {', '.join(plan[key])}", size=11)
+        if unscheduled:
+            doc.para("Time not specified — follow your doctor's prescribed time:", size=11)
+            for name, freq in unscheduled:
+                doc.bullet(name + (f" ({freq})" if freq else ""), size=10.5)
         if as_directed:
             doc.para(f"When needed / as directed: {', '.join(as_directed)}", size=11,
                      ink=(0x5c, 0x6b, 0x64))
+        doc.para(_PLAN_DISCLAIMER, size=9, ink=(0x8a, 0x97, 0x8f))
 
     warns = [t for t in (_clean(v) for v in _as_list(result.get("warnings"))) if t]
     if warns:
@@ -718,7 +833,7 @@ def _build_pdf(result: dict, language: str) -> str:
         for r in rems:
             doc.bullet(r)
 
-    path = os.path.join(_OUT_DIR, "mediscan-result.pdf")
+    path = _new_out_path(".pdf")
     doc.output(path)
     return path
 
@@ -739,14 +854,19 @@ def _build_txt(result: dict) -> str:
             elif it not in (None, ""):
                 lines.append(f"- {_clean(it)}")
         lines.append("")
-    plan, as_directed = _build_daily_plan(result.get("items"))
-    if any(plan.values()) or as_directed:
+    plan, as_directed, unscheduled = _build_daily_plan(result.get("items"))
+    if any(plan.values()) or as_directed or unscheduled:
         lines.append("DAILY PLAN")
         for key, label in (("morning", "Morning"), ("afternoon", "Afternoon"), ("night", "Night")):
             if plan[key]:
                 lines.append(f"  {label}: {', '.join(plan[key])}")
+        if unscheduled:
+            lines.append("  Time not specified (follow your doctor's prescribed time):")
+            for name, freq in unscheduled:
+                lines.append(f"    - {name}" + (f" ({freq})" if freq else ""))
         if as_directed:
             lines.append(f"  When needed / as directed: {', '.join(as_directed)}")
+        lines.append(f"  ({_PLAN_DISCLAIMER})")
         lines.append("")
     warns = [t for t in (_clean(v) for v in _as_list(result.get("warnings"))) if t]
     if warns:
@@ -757,7 +877,7 @@ def _build_txt(result: dict) -> str:
         lines.append("REMINDERS")
         lines += [f"- {r}" for r in rems] + [""]
     lines += ["-" * 42, _DISCLAIMER_TXT]
-    path = os.path.join(_OUT_DIR, "mediscan-result.txt")
+    path = _new_out_path(".txt")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
     return path
@@ -788,7 +908,9 @@ CHIPS = ["Can I take it with food?", "What if I miss a dose?", "Any side effects
 # Radio: show a pretty Yorùbá label but keep the value "Yoruba" (backend/tts expect it).
 LANG_CHOICES = [("English", "English"), ("Yorùbá", "Yoruba")]
 
-with gr.Blocks(title="MediScan") as demo:
+# delete_cache=(freq, age): Gradio periodically purges its upload cache so patient
+# photos don't linger on disk (privacy). Runs every hour, removing files >1h old.
+with gr.Blocks(title="MediScan", delete_cache=(3600, 3600)) as demo:
     state_result = gr.State(None)
     state_image = gr.State(None)
     state_qa = gr.State([])

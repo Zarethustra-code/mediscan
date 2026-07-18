@@ -136,6 +136,7 @@ def synthesize(text: str, language: str) -> Optional[str]:
 
     try:
         os.makedirs(_OUT_DIR, exist_ok=True)
+        _prune_old(_OUT_DIR)  # privacy: don't let spoken summaries pile up on disk
         fd, path = tempfile.mkstemp(
             prefix=f"summary_{language.lower()}_", suffix=".wav", dir=_OUT_DIR
         )
@@ -160,6 +161,22 @@ def synthesize(text: str, language: str) -> Optional[str]:
 def _safe_unlink(path: str) -> None:
     try:
         os.unlink(path)
+    except OSError:
+        pass
+
+
+def _prune_old(directory: str, max_age_s: int = 3600) -> None:
+    """Best-effort delete of WAVs older than max_age_s. Never raises."""
+    import time
+    try:
+        now = time.time()
+        for name in os.listdir(directory):
+            path = os.path.join(directory, name)
+            try:
+                if os.path.isfile(path) and now - os.path.getmtime(path) > max_age_s:
+                    os.unlink(path)
+            except OSError:
+                pass
     except OSError:
         pass
 

@@ -1,121 +1,119 @@
-# 🩺 MediScan
+# 🩺 MediScan — understand your prescription, on your own device
 
-Upload a photo of a **prescription or lab report** and get a plain-language explanation,
-powered by **Gemma 4**'s native multimodal (vision) understanding — running **locally**.
-Built for the *Build With Gemma* hackathon.
+**Upload a photo of a prescription or lab report → get a calm, plain-language explanation
+you can read _or hear_, in English or Yorùbá.** MediScan runs **Gemma 4 locally** (Ollama or
+HuggingFace) — no cloud, no account, nothing leaves the machine.
+
+Built for the **Google Gemma 4 Hackathon**.
 
 > ⚠️ **MediScan helps you _understand_ a prescription or lab result. It is NOT a substitute
-> for a licensed doctor or pharmacist.** Always confirm medications, doses, and interactions
-> with a qualified professional. Never treat its output as a diagnosis. Not for emergencies.
+> for a licensed doctor or pharmacist.** It never diagnoses, never prescribes, and never tells
+> you to start, stop, or change a dose. Always confirm with a qualified professional. **Not for
+> emergencies.**
+
+---
+
+## The problem, and why it matters
+
+Billions of people are handed a prescription or a lab printout they can't fully read:
+handwriting, abbreviations (`1 tab TID p.c.`), drug names, and lab values like `HbA1c 8.4%
+(ref 4–6)` that mean nothing without context. The consequences are real — missed doses, doubled
+doses, ignored abnormal results, dangerous drug combinations. The people most affected often
+have **low literacy, limited English, or poor eyesight**, and **little or no internet** — exactly
+the situations where a cloud medical app fails them.
+
+MediScan targets that gap: a tool that works **fully offline on a modest laptop**, explains the
+document in **the user's own language**, can **read the explanation aloud**, and is **honest about
+its limits** — pointing people back to a professional instead of pretending to be one.
 
 ---
 
 ## What it does
 
-1. Reads the image with Gemma 4 (medications + dosage + frequency, or lab values).
-2. Explains it in plain language — **English or Yoruba**.
-3. Flags **warnings** (abnormal values, dosage cautions, "see a doctor").
-4. Produces **reminders** (a simple intake list).
-5. **Reads the plain-language summary aloud** — offline text-to-speech, so users with
-   low literacy or poor eyesight can *listen* instead of read (see below).
-6. **💬 Ask** follow-up questions about the prescription in plain language (English/Yorùbá).
-7. **📅 Daily plan** — a Morning / Afternoon / Night schedule derived from the medicines.
-8. **📄 Save as PDF / Share** — a clean one-page offline PDF (or plain-text) of the result.
+1. **Reads the image** with Gemma 4's native vision — medications (name, dose, instructions) and
+   lab tests (value + reference range).
+2. **Explains it in plain language** — English or **Yorùbá**.
+3. **Flags things worth checking** — abnormal lab values, "do-not-exceed" notes, well-known drug
+   interactions, and an always-on "confirm with a professional" reminder.
+4. **Builds a daily plan** — a Morning / Afternoon / Night organiser **derived deterministically
+   in Python** (see the safety note below).
+5. **Reads the summary aloud** — offline text-to-speech for users who can't easily read.
+6. **💬 Ask** free-text follow-up questions about the document, with a hard emergency guardrail.
+7. **📄 Save as PDF / Share as text** — a clean one-page offline export.
 
-The UI is a calm **light** single-column layout (mobile-friendly) using the **Inter** font,
-which is **bundled locally** (no Google Fonts / CDN — fully offline).
-
-The model returns strict JSON that the UI renders in sections:
-
-```json
-{
-  "items":         [{ "name": "...", "dosage": "...", "instructions": "...", "purpose": "..." }],
-  "warnings":      ["..."],
-  "plain_summary": "...",
-  "reminders":     ["..."]
-}
-```
-
-## Swappable model backend
-
-The app talks to one interface (`model_backend.ModelBackend.generate`). Pick the backend
-with the `MEDISCAN_BACKEND` env var:
-
-| `MEDISCAN_BACKEND` | Adapter | Status | Notes |
-|---|---|---|---|
-| `hf` (default) | HuggingFace Transformers, local GPU | **implemented** | Gemma 4 loaded 4-bit NF4 to fit a 12 GB card |
-| `ollama` | Local Ollama `/v1` | **implemented** ✅ verified | Offline; `gemma4:12b` (`vision` capable) |
-| `google` | Google AI Studio / Gemini API | **stub** | Correct request shapes + TODOs in the code |
-
-Per-backend env config:
-
-```
-MEDISCAN_HF_MODEL_ID    google/gemma-4-E4B-it     MEDISCAN_HF_LOAD_4BIT   1
-MEDISCAN_OLLAMA_MODEL   gemma4:12b                MEDISCAN_OLLAMA_URL     http://localhost:11434
-MEDISCAN_GOOGLE_MODEL   gemini-2.5-flash          GOOGLE_API_KEY          <your key>
-```
+The UI is a calm, mobile-friendly single-column light layout using the **Inter** font, **bundled
+locally** (no Google Fonts / CDN — fully offline).
 
 ---
 
-## Setup (Linux, NVIDIA GPU)
+## How Gemma powers the solution
 
-**PyTorch first, separately** — install the CUDA build from <https://pytorch.org> so you get
-a GPU wheel (this box already has `torch 2.12.1+cu130`). Then the rest, with torch pinned so
-pip can't swap your CUDA build:
+MediScan is built on a clear division of labour: **Gemma does the reasoning; Python does the
+deterministic, safety-critical bookkeeping.** This is deliberate — you never want a language model
+_guessing_ when a wrong guess could mislead a patient.
 
-```bash
-python -m venv .venv && source .venv/bin/activate     # or reuse an env that has torch
-printf 'torch==2.12.1\n' > /tmp/c.txt                 # pin your installed torch version
-pip install -c /tmp/c.txt -r requirements.txt
+| Job | Owner | Why |
+|---|---|---|
+| Read the photo (OCR + layout understanding) | **Gemma 4 (vision)** | Handwriting/print, mixed layouts — needs real multimodal reasoning |
+| Tell a prescription from a lab report | **Gemma 4** | Judgement call from visual + textual cues |
+| Extract meds (name / dose / instructions) & lab values | **Gemma 4** | Semantic extraction, not regex |
+| Explain in plain language, in the chosen language | **Gemma 4** | Generation + translation in one pass |
+| Spot drug interactions & abnormal lab values | **Gemma 4** | Medical world-knowledge |
+| Answer follow-up questions (💬 Ask) | **Gemma 4** | Open-ended, grounded in the document |
+| **Validate & sanitise the model's JSON** | Python (`schema.py`) | Never trust raw LLM output in the UI |
+| **Build the dosing schedule** | Python (`app.py`) | Must be exact & rule-based — see below |
+| **Emergency detection** | Python (`safety.py`) | A red-flag response must be guaranteed, not generated |
+| Offline speech, PDF/TXT, rendering | Python | Pure mechanics |
+
+Gemma is asked for **strict JSON** with a fixed contract (`items / warnings / plain_summary /
+reminders`); `model_backend.parse_json_safely()` extracts it (even from fenced or slightly-broken
+output) and `schema.validate_result()` coerces it into a typed, length-capped, control-char-free
+structure before anything is shown.
+
+### A note on schedule safety
+
+A naïve app maps "twice a day" → morning + evening. **MediScan does not.** Assigning a *time of
+day* that the prescription never stated could tell someone to take a dose at the wrong time. So the
+scheduler assigns a slot **only when a time is explicitly written** ("in the morning", "at bedtime",
+"8am"). Otherwise the medicine is listed under **"Time not specified — follow your doctor's
+prescribed time"**, with its frequency shown but no invented slot. The plan always carries the
+disclaimer: *"This schedule is for organization only and does not replace medical advice."*
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[📷 Prescription / lab photo] --> B[Gradio UI · app.py]
+    B --> C{Model backend<br/>model_backend.py}
+    C -->|MEDISCAN_BACKEND=ollama| D[Ollama /v1 · Gemma 4<br/>local, offline]
+    C -->|MEDISCAN_BACKEND=hf| E[HuggingFace Transformers<br/>Gemma 4 · 4-bit · local GPU]
+    D --> F[Raw text]
+    E --> F[Raw text]
+    F --> G[parse_json_safely · model_backend.py]
+    G --> H[validate_result · schema.py<br/>pydantic v2, sanitised]
+    H --> I[Render cards · app.py]
+    H --> J[Daily plan · Python rules]
+    H --> K[PDF / TXT export · fpdf2]
+    I --> L[🔊 Offline TTS · tts.py · espeak-ng]
+    I --> M[💬 Ask ─▶ safety.py emergency gate ─▶ Gemma]
 ```
 
-### Get a model
+**Text flow:** photo → Gemma (via Ollama or HF) → raw text → safe JSON parse → pydantic validation
+→ rendered cards + Python-built daily plan + offline audio + PDF/TXT. The **💬 Ask** path runs every
+question through a deterministic emergency gate *before* it can reach the model.
 
-- **Ollama path (fastest, offline):** `ollama pull gemma4:12b` (~7.6 GB; needs Ollama ≥ 0.30.5).
-- **HuggingFace path (primary):** the model auto-downloads on first run from
-  `google/gemma-4-E4B-it` (~16 GB fp16; the repo is **open**, no token needed as of 2026-07-15).
-  E4B loads at ~7–9 GB in 4-bit and fits a 12 GB card. `gemma-4-12B-it` (~24 GB) is tighter —
-  set `MEDISCAN_HF_MODEL_ID=google/gemma-4-12B-it` only if you have headroom.
+---
 
-## 1. Confirm vision works (Ollama path — no HF download needed)
+## Technology stack
 
-```bash
-python test_vision.py                    # uses samples/sample_prescription.png
-```
-Expect the model to read back the medication names. (Verified: 4/4 on the sample.)
-
-## 2. Run the app
-
-```bash
-python app.py                            # UI defaults to the Ollama backend
-MEDISCAN_BACKEND=hf python app.py        # local HF Transformers Gemma 4 instead
-```
-Open the printed URL, upload an image, pick a language + backend, click **Explain this**.
-Press ▶ on **🔊 Listen to the summary** to hear the plain-language summary read aloud.
-
-## 3. Listen to the summary (offline audio)
-
-MediScan can read the plain-language summary aloud, **fully offline**, in the language
-you selected — via the `espeak-ng` system voice (robotic but clear, no internet, no
-cloud TTS). Install the system package once (**this is the only manual step — not
-auto-run**):
-
-```bash
-sudo apt install espeak-ng        # Debian/Ubuntu; or your distro's equivalent
-```
-
-- **English** — works out of the box once `espeak-ng` is installed. ✅ verified.
-- **Yoruba** — **no offline voice is available** for it on this engine (`espeak-ng`
-  1.52 has no Yoruba, and Piper has no Yoruba voice either). MediScan **falls back
-  gracefully**: the audio player is hidden and a short note appears — the text
-  results are never affected. If an offline Yoruba `espeak-ng` voice becomes
-  available, set `MEDISCAN_TTS_YO_VOICE=yo` and it lights up automatically.
-- If `espeak-ng` isn't installed, audio is simply disabled with a one-line hint; the
-  rest of the app works normally.
-
-TTS is a **system binary** (no PyPI package), invoked via subprocess — so it works
-regardless of which virtualenv runs the app. Speed/voice are tunable via
-`MEDISCAN_TTS_WPM`, `MEDISCAN_TTS_EN_VOICE`, `MEDISCAN_TTS_YO_VOICE`.
+- **Model:** Gemma 4 (multimodal), served **locally** via **Ollama** or **HuggingFace Transformers**
+- **UI:** Gradio 6 (single-column light theme, bundled Inter font — no CDN)
+- **Validation:** Pydantic v2 (`schema.py`)
+- **Export:** fpdf2 (Unicode/Yorùbá-safe PDF), plain text
+- **Speech:** `espeak-ng` system binary via subprocess (offline)
+- **Tests:** pytest (offline, model-free)
 
 ---
 
@@ -123,39 +121,163 @@ regardless of which virtualenv runs the app. Speed/voice are tunable via
 
 ```
 mediscan/
-├── app.py             # Light Gradio UI + Ask (Q&A) / Daily plan / Save-as-PDF features
-├── model_backend.py   # swappable backends (HF / Ollama / Google) + safe JSON parsing
-├── tts.py             # offline text-to-speech (espeak-ng) for the summary + fallback
-├── prompts.py         # medical system prompt + strict-JSON shape + EN/Yoruba
-├── fonts/             # bundled Inter TTFs (Regular/SemiBold/Bold) — served offline, no CDN
-├── test_vision.py     # quick vision smoke-test against Ollama
+├── app.py             # Gradio UI · rendering · daily plan · Ask · PDF/TXT · privacy cleanup
+├── model_backend.py   # swappable Gemma backends (Ollama / HF) + safe JSON parse
+├── schema.py          # pydantic validation/sanitisation of the model's JSON  ← new
+├── safety.py          # deterministic emergency detection for the Ask feature  ← new
+├── prompts.py         # medical system prompt + strict-JSON shape + EN/Yorùbá
+├── tts.py             # offline text-to-speech (espeak-ng) + graceful fallback
+├── fonts/             # bundled Inter TTFs — served offline, no CDN
+├── samples/           # a synthetic sample prescription for testing
+├── tests/             # offline pytest suite (86 tests)                         ← new
+├── test_vision.py     # manual Ollama vision smoke-test
 ├── requirements.txt
-├── README.md
-└── samples/           # prescription/lab images (+ a synthetic sample for testing)
+└── README.md
 ```
 
-## Fonts (offline, bundled)
+---
 
-The UI font is **Inter**, bundled in **`fonts/`** as three static TrueType files:
-`Inter-Regular.ttf` (400), `Inter-SemiBold.ttf` (600), `Inter-Bold.ttf` (700).
-They are served by Gradio via `allowed_paths=[fonts_dir]` and referenced from a local
-`@font-face` (`/gradio_api/file=…`) — **no Google Fonts / CDN**, so it works fully offline.
-Inter renders Yorùbá diacritics (ọ ẹ ṣ, combining tone marks) in both the UI and the PDF.
+## Installation
 
-If you clone the repo and the fonts are missing, drop the three `Inter-*.ttf` files into
-`fonts/`. (They were generated once from the official Inter variable font.)
+MediScan runs on Linux with either an **NVIDIA GPU** (HuggingFace path) or **CPU + Ollama**.
 
-`Save as PDF` uses **fpdf2** (added to `requirements.txt`) and embeds `Inter-Regular.ttf` /
-`Inter-Bold.ttf` so the PDF is Unicode-safe (Yorùbá included). No online service is used.
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+> **PyTorch note (HF backend only):** `torch` is intentionally **not** in `requirements.txt` —
+> install the CUDA build yourself from <https://pytorch.org> so pip can't swap in a CPU/mismatched
+> wheel. Pin it when installing the rest:
+> `printf 'torch==2.12.1\n' > /tmp/c.txt && pip install -c /tmp/c.txt -r requirements.txt`.
+> The Ollama path needs no torch at all.
+
+### Get a Gemma 4 model
+
+- **Ollama (fastest, recommended for the demo):** `ollama pull gemma4:12b`
+- **HuggingFace (local GPU):** auto-downloads `google/gemma-4-E4B-it` on first run; loads at
+  ~7–9 GB in 4-bit and fits a 12 GB card. Set `MEDISCAN_HF_MODEL_ID=google/gemma-4-12B-it` only
+  if you have headroom.
+
+### (Optional) enable offline audio
+
+```bash
+sudo apt install espeak-ng     # Debian/Ubuntu; the only manual system step
+```
+
+English speech works out of the box. **Yorùbá has no offline voice** on this engine, so MediScan
+hides the player and shows a short note (see *Known limitations*).
+
+---
+
+## Running locally
+
+```bash
+# Recommended: Ollama backend (offline, no GPU download)
+python app.py
+
+# Or the local HuggingFace Transformers path
+MEDISCAN_BACKEND=hf python app.py
+```
+
+Open the printed URL, upload a photo, choose a language, and tap **Explain this**.
+
+Configuration (all optional):
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `MEDISCAN_BACKEND` | `ollama` | `ollama` or `hf` |
+| `MEDISCAN_OLLAMA_MODEL` | `gemma4:12b` | Ollama model tag |
+| `MEDISCAN_OLLAMA_URL` | `http://localhost:11434` | Ollama server |
+| `MEDISCAN_HF_MODEL_ID` | `google/gemma-4-E4B-it` | HF repo |
+| `MEDISCAN_HF_LOAD_4BIT` | `1` | 4-bit NF4 quantisation |
+| `MEDISCAN_FILE_TTL` | `3600` | Seconds before generated PDFs/TXTs are pruned |
+| `MEDISCAN_HOST` / `MEDISCAN_PORT` | `127.0.0.1` / `7860` | Server bind |
+
+### Confirm vision works (quick smoke-test)
+
+```bash
+python test_vision.py            # reads samples/sample_prescription.png via Ollama
+```
+
+### Run the tests
+
+```bash
+pytest                           # 86 offline tests, no model/network required (~1s)
+```
+
+The suite covers the JSON parser, schema validation, the daily-schedule safety rules, emergency
+detection, prompt/translation formatting, the image pipeline (empty / invalid / corrupted inputs),
+PDF & text export, and the full analyze/ask pipeline with a faked backend.
+
+---
+
+## Demo flow (what to show the judges)
+
+1. **Upload** `samples/sample_prescription.png` (or a real photo).
+2. **OCR + extraction** — Gemma reads the medicines and any lab values.
+3. **Explanation** — plain-language summary appears; switch **English ↔ Yorùbá**.
+4. **Daily plan** — note that unspecified-time meds go to *"Time not specified"*, not a guessed slot.
+5. **Ask** — try "Can I take it with food?" (normal answer) and "I have chest pain" (emergency gate).
+6. **Save as PDF** — a clean, shareable one-pager, generated offline.
+
+Every step works without manual fixes, fully offline.
+
+## Screenshots
+
+_Add captured images here for the submission (the app renders live):_
+
+- `docs/screenshot-result.png` — result cards (summary / medicines / daily plan)
+- `docs/screenshot-ask.png` — the Ask feature
+- `docs/demo.gif` — a short end-to-end capture
+
+> A synthetic test image lives at [`samples/sample_prescription.png`](samples/sample_prescription.png)
+> so anyone can reproduce the screenshots.
+
+---
+
+## Privacy
+
+MediScan is **local-first by design**:
+
+- **No cloud, no telemetry** — inference runs on your machine (Ollama or local HF).
+- **Nothing sensitive is logged** — patient identifiers are never printed to the console; the model
+  is instructed not to echo names/IDs/phone numbers.
+- **Generated PDFs/TXTs get unique filenames** and are **pruned automatically** (default: 1 hour).
+- **Uploaded photos** are purged from Gradio's cache on a schedule (`delete_cache`).
+- **Spoken-summary audio** is cleaned up the same way.
+- **Fonts are bundled** — no external font/CDN requests.
+
+---
+
+## Future improvements
+
+- A genuine offline **Yorùbá TTS** voice (e.g. a Piper model) when one becomes available.
+- More languages (Hausa, Igbo, Swahili, French, Arabic).
+- A curated, on-device **drug-interaction database** to double-check Gemma's interaction warnings.
+- Optional **structured-output / JSON-schema decoding** once stable in Ollama for Gemma 4.
+- Photo capture directly from a phone camera; multi-page documents.
+
+## Known limitations
+
+- **Not a medical device.** MediScan explains what is written; it does not diagnose, prescribe, or
+  replace a professional. Reference ranges and interaction notes come from the model and must be
+  confirmed.
+- **Extraction quality depends on the photo.** Blurry, skewed, or heavy-handwriting images reduce
+  accuracy; the model is told to say when it can't read something rather than guess.
+- **Yorùbá audio is unavailable offline** on the tested engine — the player is hidden with a note;
+  text results are unaffected.
+- **Emergency detection is keyword/phrase-based** (primarily English, with some Yorùbá phrases). It
+  is a safety net, not a substitute for calling emergency services.
+- **The HuggingFace backend needs a capable GPU;** the Ollama path is the low-resource option.
+
+---
 
 ## Design notes
 
-- **Image goes _before_ the text instruction** in every backend — Gemma 4 works best that way.
-- **No native tool/function-calling** — `reminders` come back inside the JSON (Ollama's tool
-  API is buggy with Gemma 4).
-- **VRAM:** bitsandbytes leaves Gemma 4's large embedding tables in bf16, so E4B is ~7–9 GB
-  4-bit (not the ~5 GB a GGUF suggests) — it fits 12 GB, but validate before relying on 12B.
-- `parse_json_safely()` handles fenced/partial/non-JSON output so the UI never crashes.
-- The medical prompt in `prompts.py` is a **v0 placeholder** — intended to be tuned.
-
-_Screenshots: TODO (add demo GIF/PNG here)._
+- **Image before text** in every backend — Gemma 4 grounds better that way.
+- **Strict JSON in, validated JSON out** — the UI never renders unvalidated model text.
+- **Reminders travel inside the JSON**, not via tool/function-calling (that path is currently buggy
+  with Gemma 4).
+- **Fonts:** Inter (Regular/SemiBold/Bold) is bundled and served via `allowed_paths` from a local
+  `@font-face`; it renders Yorùbá diacritics in both the UI and the PDF.
